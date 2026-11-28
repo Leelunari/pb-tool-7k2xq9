@@ -138,6 +138,7 @@
     padding:10px;background:
       radial-gradient(circle at 50% 0%,rgba(123,227,193,.05),transparent 60%),
       var(--bg);
+    position:relative;overflow:hidden;
   }
   .stage canvas{
     max-width:100%;max-height:100%;width:auto;height:auto;
@@ -147,8 +148,33 @@
     -webkit-user-select:none;
     user-select:none;
     cursor:default;
+    transform-origin:50% 50%;
   }
   body.brush-mode .stage canvas{cursor:crosshair}
+  body.pan-mode .stage canvas{cursor:grab}
+
+  /* ---------- 확대·이동 컨트롤 ---------- */
+  #zoomBar{
+    position:absolute;right:10px;bottom:10px;z-index:12;
+    display:flex;align-items:center;gap:4px;
+    background:rgba(14,18,25,.9);border:1px solid var(--line);border-radius:14px;
+    padding:4px;box-shadow:0 8px 22px rgba(0,0,0,.45);
+    -webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);
+  }
+  #zoomBar button{
+    appearance:none;-webkit-appearance:none;border:1px solid transparent;background:transparent;
+    color:var(--text);border-radius:10px;height:38px;min-width:38px;padding:0 8px;
+    font-size:16px;font-weight:700;line-height:1;cursor:pointer;
+    display:flex;align-items:center;justify-content:center;letter-spacing:-.2px;
+  }
+  #zoomBar button:active{background:var(--accent-dim)}
+  #zoomLabel{font-size:12px;font-weight:700;min-width:48px;font-variant-numeric:tabular-nums;color:var(--muted)}
+  #zoomLabel.zoomed{color:var(--accent)}
+  #zoomBar .zbsep{width:1px;height:20px;background:var(--line);margin:0 2px;flex:0 0 auto}
+  #panToggle{font-size:12px;font-weight:700;min-width:46px;gap:4px}
+  #panToggle svg{width:14px;height:14px}
+  #panToggle.active{background:var(--accent-dim);color:var(--accent);border-color:rgba(123,227,193,.4)}
+  body.cropping #zoomBar{display:none}
 
   .panel{
     flex:0 0 auto;
@@ -185,6 +211,18 @@
   .slider-row input[type=range]::-moz-range-track{height:4px;border-radius:99px;background:#2b3341}
   .slider-row input[type=range]::-moz-range-thumb{width:20px;height:20px;border:none;border-radius:50%;background:var(--accent)}
   .slider-row .val{font-size:12px;color:var(--text);min-width:38px;text-align:right;font-variant-numeric:tabular-nums}
+
+  /* 직접 블러 경계: 선명 / 부드럽게 */
+  .edge-seg{
+    flex:1;display:flex;gap:4px;background:#0e1219;border:1px solid var(--line);
+    border-radius:11px;padding:3px;
+  }
+  .edge{
+    flex:1;appearance:none;-webkit-appearance:none;border:none;background:transparent;
+    color:var(--muted);padding:7px 4px;border-radius:8px;font-size:12.5px;font-weight:700;
+    cursor:pointer;letter-spacing:-.2px;white-space:nowrap;
+  }
+  .edge.active{background:var(--accent-dim);color:var(--accent);box-shadow:inset 0 0 0 1px rgba(123,227,193,.28)}
 
   .actions{display:flex;gap:7px;align-items:stretch}
   .btn{
@@ -313,23 +351,21 @@
   body.editing #toast.open{transform:translate(-50%,0)}
   body.multi #toast{top:calc(env(safe-area-inset-top) + 140px)}
 
-  /* 저장 완료 팝업 (2초) */
+  /* 저장 완료/실패 알림 (2초, 화면 세로 58% 지점 — 중앙보다 약간 아래) */
   #savedToast{
-    position:fixed;left:50%;top:calc(env(safe-area-inset-top) + 66px);
-    transform:translate(-50%,-10px);
+    position:fixed;left:50%;top:58%;
+    transform:translate(-50%,calc(-50% + 10px));
     background:rgba(24,30,39,.97);border:1px solid rgba(123,227,193,.4);
-    color:var(--text);padding:12px 18px;border-radius:14px;
-    font-size:13.5px;font-weight:700;letter-spacing:-.2px;line-height:1.5;
-    text-align:center;white-space:pre-line;max-width:86%;
+    color:var(--text);padding:16px 24px;border-radius:16px;
+    font-size:16px;font-weight:700;letter-spacing:-.2px;line-height:1.5;
+    text-align:center;white-space:pre-line;max-width:86vw;
     opacity:0;pointer-events:none;z-index:90;
-    box-shadow:0 14px 36px rgba(0,0,0,.5);
+    box-shadow:0 16px 40px rgba(0,0,0,.55);
     transition:opacity .16s ease,transform .16s ease;
   }
-  #savedToast.open{opacity:1;transform:translate(-50%,0)}
+  #savedToast.open{opacity:1;transform:translate(-50%,-50%)}
   #savedToast.fail{border-color:rgba(255,138,138,.42);background:rgba(34,24,26,.97)}
   #savedToast .msg{display:block;text-align:center}
-  /* 썸네일 바가 있을 때는 그 아래로 내린다 */
-  body.multi #savedToast{top:calc(env(safe-area-inset-top) + 138px)}
 
   /* ---------- 저장 시트 ---------- */
   #sheet{
@@ -339,14 +375,42 @@
   }
   #sheet.open{display:flex}
   .sheet-inner{
-    width:100%;max-width:560px;max-height:92dvh;overflow-y:auto;-webkit-overflow-scrolling:touch;
+    width:100%;max-width:560px;max-height:92dvh;overflow:hidden;
     background:var(--panel);border-radius:22px 22px 0 0;border-top:1px solid var(--line);
-    padding:16px 16px calc(16px + env(safe-area-inset-bottom));
-    display:flex;flex-direction:column;gap:12px;
+    display:flex;flex-direction:column;
   }
-  .sheet-head{display:flex;align-items:center;gap:8px}
+  .sheet-head{
+    flex:0 0 auto;display:flex;align-items:center;gap:8px;
+    padding:12px 10px 8px 16px;
+  }
   .sheet-head h2{margin:0;font-size:15.5px;letter-spacing:-.3px}
   .sheet-head .pill{font-size:11px;color:var(--accent);background:var(--accent-dim);padding:2px 8px;border-radius:999px}
+  /* 상단 ✕ 닫기 — 스크롤과 무관하게 항상 같은 자리, 터치 영역 44px */
+  .sheet-x{
+    flex:0 0 auto;margin-left:auto;width:44px;height:44px;padding:0;
+    display:flex;align-items:center;justify-content:center;
+    border-radius:50%;border:1px solid var(--line);background:var(--panel2);color:var(--text);
+    cursor:pointer;appearance:none;-webkit-appearance:none;
+  }
+  .sheet-x svg{width:17px;height:17px;display:block}
+  .sheet-x:active{background:#2b3441}
+  /* 저장 옵션 영역(스크롤) — 닫기 바는 이 아래에 고정 */
+  .sheet-body{
+    flex:1 1 auto;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;
+    display:flex;flex-direction:column;gap:12px;
+    padding:0 16px 14px;
+  }
+  .sheet-foot{
+    flex:0 0 auto;padding:10px 16px calc(12px + env(safe-area-inset-bottom));
+    border-top:1px solid var(--line);background:#101419;
+  }
+  .sheet-foot button{
+    display:block;width:100%;padding:15px 12px;border-radius:14px;
+    border:1px solid var(--line);background:var(--panel2);color:var(--text);
+    font-size:14.5px;font-weight:700;letter-spacing:-.2px;
+    cursor:pointer;appearance:none;-webkit-appearance:none;
+  }
+  .sheet-foot button:active{background:#2b3441}
   .preview{
     background:#0a0c10;border:1px solid var(--line);border-radius:14px;overflow:hidden;
     display:flex;align-items:center;justify-content:center;max-height:42dvh;
@@ -368,7 +432,6 @@
   }
   .sheet-actions .wide{flex:1 0 100%}
   .sheet-actions a.primary,.sheet-actions button.primary{background:var(--accent);color:#062018;border-color:var(--accent)}
-  .sheet-actions .close{flex:.8;background:transparent;color:var(--muted);font-weight:600}
 
   /* ---------- 길게 눌러 저장 오버레이 ---------- */
   #saveOverlay{
@@ -412,6 +475,13 @@
     <li><b>눈만 자동</b> — 얼굴을 찾아 눈썹 위부터 눈 아래(광대 윗부분)까지 넓게 가립니다.</li>
     <li><b>얼굴 전체</b> — 얼굴 전체를 둥글게 가립니다.</li>
     <li><b>직접 브러쉬</b> — 손가락으로 문질러 원하는 곳만 가립니다. 지우개로 지울 수 있습니다.</li>
+    <li><b>경계</b> — 브러쉬 가장자리를 <b>선명</b>하게 깎거나 <b>부드럽게</b> 흐려지게 고를 수 있습니다.</li>
+  </ol>
+  <h3>확대 · 이동</h3>
+  <ol>
+    <li><b>+ / −</b> — 최대 4배까지 확대합니다. <b>100%</b>를 누르면 원래 크기로 돌아갑니다.</li>
+    <li><b>두 손가락</b> — 핀치로 확대·줌아웃하고, 두 손가락을 끌면 사진이 움직입니다.</li>
+    <li><b>이동</b> — 한 손으로도 옮길 수 있게 켜 두면, 그동안은 손가락 드래그가 칠하기 대신 사진을 옮깁니다.</li>
   </ol>
   <h3>편집</h3>
   <ol>
@@ -485,6 +555,17 @@
           <span class="crop-handle r" data-h="r"></span>
         </div>
       </div>
+      <div id="zoomBar" role="group" aria-label="확대·이동">
+        <button id="zoomOut" type="button" aria-label="축소">−</button>
+        <button id="zoomLabel" type="button" aria-label="원래 크기(100%)">100%</button>
+        <button id="zoomIn" type="button" aria-label="확대">+</button>
+        <span class="zbsep"></span>
+        <button id="panToggle" type="button" aria-label="사진 이동 모드" aria-pressed="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3v18M3 12h18"/><path d="M12 3l-2.6 2.6M12 3l2.6 2.6M12 21l-2.6-2.6M12 21l2.6-2.6M3 12l2.6-2.6M3 12l2.6 2.6M21 12l-2.6-2.6M21 12l-2.6 2.6"/>
+          </svg>이동
+        </button>
+      </div>
     </div>
     <div class="panel">
       <div class="segmented">
@@ -502,6 +583,13 @@
         <input id="brushSize" type="range" min="12" max="200" step="2" value="80">
         <span class="val" id="brushVal">80</span>
         <button class="btn" id="eraser" style="flex:0 0 auto;padding:7px 12px;font-size:12px;border-radius:10px">지우개</button>
+      </div>
+      <div class="slider-row" id="edgeRow" hidden>
+        <label>경계</label>
+        <div class="edge-seg" role="group" aria-label="블러 경계 흐림 정도">
+          <button class="edge active" data-edge="hard" type="button">선명</button>
+          <button class="edge" data-edge="soft" type="button">부드럽게</button>
+        </div>
       </div>
       <div class="actions" id="editActions">
         <div class="histgroup">
@@ -547,31 +635,40 @@
 <div id="savedToast" role="status" aria-live="polite"><span class="msg">저장이 완료되었어요</span></div>
 
 <div id="sheet">
-  <div class="sheet-inner">
+  <div class="sheet-inner" role="dialog" aria-modal="true" aria-label="저장 준비 완료">
     <div class="sheet-head">
       <h2>저장 준비 완료</h2>
       <span class="pill">고화질</span>
+      <button class="sheet-x" id="closeSheetX" aria-label="저장 창 닫기" title="닫기">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+          <path d="M6 6l12 12M18 6L6 18"/>
+        </svg>
+      </button>
     </div>
-    <div class="preview"><img id="previewImg" alt="가린 결과 미리보기"></div>
-    <p class="sheet-note">아이폰은 <b>📱 사진 앱 저장</b>을 누른 뒤 공유 시트에서 <b>이미지 저장</b>을 고르면 사진 앱에 바로 들어갑니다. 원본 화질이 필요하면 <b>PNG 저장</b>을 쓰세요.</p>
-    <div class="sheet-sep" id="curSep" hidden><span>현재 사진만 저장</span></div>
-    <div class="sheet-actions">
-      <button id="shareSave" class="primary wide">📱 사진 앱 저장</button>
-    </div>
-    <div class="sheet-actions">
-      <a id="dlPng" class="primary" download>PNG 저장</a>
-      <a id="dlJpg" download>JPEG 저장</a>
-      <button class="close" id="closeSheet">닫기</button>
-    </div>
-    <div id="allSave" hidden>
-      <div class="sheet-sep"><span>전체 사진 저장 (<b id="allCount">2</b>장)</span></div>
-      <div class="sheet-actions" style="margin-top:10px">
-        <button id="shareAll" class="primary wide">📱 전체 사진 앱 저장</button>
+    <div class="sheet-body" id="sheetBody">
+      <div class="preview"><img id="previewImg" alt="가린 결과 미리보기"></div>
+      <p class="sheet-note">아이폰은 <b>📱 사진 앱 저장</b>을 누른 뒤 공유 시트에서 <b>이미지 저장</b>을 고르면 사진 앱에 바로 들어갑니다. 원본 화질이 필요하면 <b>PNG 저장</b>을 쓰세요.</p>
+      <div class="sheet-sep" id="curSep" hidden><span>현재 사진만 저장</span></div>
+      <div class="sheet-actions">
+        <button id="shareSave" class="primary wide">📱 사진 앱 저장</button>
       </div>
-      <div class="sheet-actions" style="margin-top:8px">
-        <button id="dlAllJpg">전체 JPEG 저장</button>
-        <button id="dlAllPng">전체 PNG 저장</button>
+      <div class="sheet-actions">
+        <a id="dlPng" class="primary" download>PNG 저장</a>
+        <a id="dlJpg" download>JPEG 저장</a>
       </div>
+      <div id="allSave" hidden>
+        <div class="sheet-sep"><span>전체 사진 저장 (<b id="allCount">2</b>장)</span></div>
+        <div class="sheet-actions" style="margin-top:10px">
+          <button id="shareAll" class="primary wide">📱 전체 사진 앱 저장</button>
+        </div>
+        <div class="sheet-actions" style="margin-top:8px">
+          <button id="dlAllJpg">전체 JPEG 저장</button>
+          <button id="dlAllPng">전체 PNG 저장</button>
+        </div>
+      </div>
+    </div>
+    <div class="sheet-foot">
+      <button id="closeSheet">닫기</button>
     </div>
   </div>
 </div>
@@ -982,6 +1079,7 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
   var strength = 42;            // 블러 강도 0~100
   var brushSize = 80;           // 브러쉬 지름 (1000px 기준)
   var brushErase = false;
+  var brushSoft = false;        // 직접 블러 경계: false=선명, true=부드럽게(페더링)
   var mode = 'eyes';
   var outUrls = [];
   var lastPngBlob = null, lastJpgBlob = null, lastName = '';
@@ -1033,6 +1131,10 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
   var allSaveBox = $('allSave');
   var curSep = $('curSep');
   var allCount = $('allCount');
+  var stageEl = document.querySelector('.stage');
+  var zoomLabelEl = $('zoomLabel');
+  var panToggleEl = $('panToggle');
+  var edgeRowEl = $('edgeRow');
 
   /* ============================================================
      모델 (pico.js 얼굴 검출 + lploc.js 눈동자 국소화)
@@ -1220,33 +1322,52 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
     try { off.width = 1; off.height = 1; } catch (_) { }
   }
 
-  function stamp(ctx, x, y, R, erase) {
+  function stamp(ctx, x, y, R, erase, soft) {
     if (R <= 0) return;
-    var spr = stampSprite(R);
+    var spr = stampSprite(R, soft);
     ctx.save();
     ctx.globalCompositeOperation = erase ? 'destination-out' : 'source-over';
     ctx.drawImage(spr, x - spr.width / 2, y - spr.height / 2);
     ctx.restore();
   }
 
-  /* 스탬프 스프라이트 캐시 — 매번 방사형 그라디언트를 만드는 비용을 없앤다 */
+  /* 스탬프 스프라이트 캐시 — 매번 방사형 그라디언트를 만드는 비용을 없앤다
+     soft=false: 가장자리가 거의 딱 떨어지는 원
+     soft=true : 바깥으로 갈수록 투명도가 자연스럽게 줄어드는 원(지름 3R) */
   var stampCache = {};
-  function stampSprite(R) {
+  function stampSprite(R, soft) {
     var key = Math.max(1, Math.round(R));
-    var s = stampCache[key];
+    var ck = key + (soft ? 's' : 'h');
+    var s = stampCache[ck];
     if (s) return s;
-    var d = key * 2 + 2;
-    var c = mkCanvas(d, d);
-    var x = c.getContext('2d');
-    var g = x.createRadialGradient(d / 2, d / 2, key * 0.15, d / 2, d / 2, key);
-    g.addColorStop(0, 'rgba(255,255,255,1)');
-    g.addColorStop(0.4, 'rgba(255,255,255,1)');
-    g.addColorStop(1, 'rgba(255,255,255,0)');
+    var c, x, mid, g, d;
+    if (soft) {
+      d = key * 3 + 2;
+      c = mkCanvas(d, d);
+      x = c.getContext('2d');
+      mid = d / 2;
+      g = x.createRadialGradient(mid, mid, key * 0.30, mid, mid, key * 1.5);
+      g.addColorStop(0, 'rgba(255,255,255,1)');
+      g.addColorStop(0.28, 'rgba(255,255,255,1)');
+      g.addColorStop(0.5, 'rgba(255,255,255,.86)');
+      g.addColorStop(0.7, 'rgba(255,255,255,.56)');
+      g.addColorStop(0.87, 'rgba(255,255,255,.24)');
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+    } else {
+      d = key * 2 + 2;
+      c = mkCanvas(d, d);
+      x = c.getContext('2d');
+      mid = d / 2;
+      g = x.createRadialGradient(mid, mid, key * 0.2, mid, mid, key);
+      g.addColorStop(0, 'rgba(255,255,255,1)');
+      g.addColorStop(0.92, 'rgba(255,255,255,1)');
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+    }
     x.fillStyle = g;
     x.fillRect(0, 0, d, d);
     var n = 0;
     for (var k in stampCache) { if (++n > 14) { stampCache = {}; break; } }
-    stampCache[key] = c;
+    stampCache[ck] = c;
     return c;
   }
 
@@ -1265,7 +1386,7 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
     if (!pts.length) return;
     var erase = (op.t === 'erase');
     if (pts.length === 1) {
-      stamp(ctx, pts[0].x * W, pts[0].y * H, R, erase);
+      stamp(ctx, pts[0].x * W, pts[0].y * H, R, erase, op.soft);
       return;
     }
     for (var i = 1; i < pts.length; i++) {
@@ -1275,7 +1396,7 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
       var dist = Math.sqrt(dx * dx + dy * dy);
       var n = Math.max(1, Math.ceil(dist / Math.max(1, R * 0.25)));
       for (var k = 1; k <= n; k++) {
-        stamp(ctx, x0 + dx * k / n, y0 + dy * k / n, R, erase);
+        stamp(ctx, x0 + dx * k / n, y0 + dy * k / n, R, erase, op.soft);
       }
     }
   }
@@ -1462,6 +1583,7 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
     renderMaskAll(workRig);
     rebuildTmp(workRig);
     update(workRig);
+    resetZoom();                   // 새 사진·자르기·회전 뒤에는 확대·이동도 처음으로
   }
 
   /* ============================================================
@@ -1534,6 +1656,7 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
     ops = [];
     refreshAll(workRig);
     pushHistory();
+    resetZoom();
     toast('모두 초기화했어요 — < 로 되돌릴 수 있어요');
   }
 
@@ -1736,6 +1859,134 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
   }
 
   /* ============================================================
+     확대 · 이동 (핀치 · +/− · 이동 토글)
+     ------------------------------------------------------------
+     캔버스 비트맵은 작업 해상도(최대 1500px) 그대로 두고 CSS transform 으로 확대한다.
+     화면에 그려진 캔버스 사각형이 곧 이미지 전체이므로, toImg() 는 확대·이동
+     상태에서도 같은 비율로 원본 좌표를 계산한다(포인터 ↔ 이미지 1:1).
+     ============================================================ */
+  var ZOOM_MIN = 1, ZOOM_MAX = 4, ZOOM_STEP = 1.6;
+  var zoom = 1, panX = 0, panY = 0, panMode = false;
+
+  function stageBox() { return stageEl ? stageEl.getBoundingClientRect() : null; }
+
+  /* 변환의 중심(캔버스 중심)은 확대·이동해도 고정이다 */
+  function viewCenter() {
+    var r = view.getBoundingClientRect();
+    return { x: r.left + r.width / 2 - panX, y: r.top + r.height / 2 - panY };
+  }
+
+  function clampPan() {
+    if (zoom <= 1.0001) { panX = 0; panY = 0; return; }
+    var r = view.getBoundingClientRect();
+    var bw = r.width / zoom, bh = r.height / zoom;
+    var st = stageBox();
+    var sw = st ? st.width : bw, sh = st ? st.height : bh;
+    var mx = Math.max(0, (bw * zoom - sw) / 2);
+    var my = Math.max(0, (bh * zoom - sh) / 2);
+    panX = clampNum(panX, -mx, mx);
+    panY = clampNum(panY, -my, my);
+  }
+
+  function updateZoomUI() {
+    if (zoomLabelEl) {
+      zoomLabelEl.textContent = Math.round(zoom * 100) + '%';
+      zoomLabelEl.classList.toggle('zoomed', zoom > 1.0001);
+    }
+    if (panToggleEl) {
+      panToggleEl.classList.toggle('active', panMode);
+      panToggleEl.setAttribute('aria-pressed', panMode ? 'true' : 'false');
+    }
+    document.body.classList.toggle('pan-mode', panMode && zoom > 1.0001);
+  }
+
+  function applyZoom() {
+    clampPan();
+    if (zoom <= 1.0001 && Math.abs(panX) < 0.5 && Math.abs(panY) < 0.5) {
+      view.style.transform = '';
+    } else {
+      view.style.transform = 'translate(' + panX.toFixed(2) + 'px,' + panY.toFixed(2) + 'px) scale(' + zoom.toFixed(4) + ')';
+    }
+    updateZoomUI();
+  }
+
+  /* anchor(화면 좌표) 아래의 이미지 지점이 그대로 유지되도록 배율을 바꾼다 */
+  function setZoom(z, anchor) {
+    z = clampNum(z, ZOOM_MIN, ZOOM_MAX);
+    if (z <= 1.0001) { zoom = 1; panX = 0; panY = 0; applyZoom(); return; }
+    var c = viewCenter();
+    var k = z / zoom;
+    if (anchor) {
+      panX = anchor.x - c.x - (anchor.x - c.x - panX) * k;
+      panY = anchor.y - c.y - (anchor.y - c.y - panY) * k;
+    } else {
+      panX = panX * k;
+      panY = panY * k;
+    }
+    zoom = z;
+    applyZoom();
+  }
+
+  function resetZoom() {
+    zoom = 1; panX = 0; panY = 0;
+    if (view) view.style.transform = '';
+    updateZoomUI();
+  }
+
+  /* ---------- 손가락(포인터) 여러 개 추적: 핀치·이동 ---------- */
+  var ptrs = {};
+  var ptrN = 0;
+  var gest = null;
+
+  function ptrList() {
+    var out = [];
+    for (var k in ptrs) { if (Object.prototype.hasOwnProperty.call(ptrs, k)) out.push(ptrs[k]); }
+    return out;
+  }
+  function ptrCount() { return ptrList().length; }
+
+  function startPinch() {
+    var ps = ptrList();
+    if (ps.length < 2) return;
+    var a = ps[0], b = ps[1];
+    gest = {
+      type: 'pinch',
+      d: Math.max(1, Math.sqrt(Math.pow(a.x - b.x, 2) + Math.pow(a.y - b.y, 2))),
+      zoom0: zoom,
+      pan0: { x: panX, y: panY },
+      mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
+    };
+  }
+
+  function updatePinch() {
+    var ps = ptrList();
+    if (!gest || gest.type !== 'pinch' || ps.length < 2) return;
+    var a = ps[0], b = ps[1];
+    var d = Math.max(1, Math.sqrt(Math.pow(a.x - b.x, 2) + Math.pow(a.y - b.y, 2)));
+    var mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    var z = clampNum(gest.zoom0 * (d / gest.d), ZOOM_MIN, ZOOM_MAX);
+    var c = viewCenter();
+    var ux = (gest.mid.x - c.x - gest.pan0.x) / gest.zoom0;
+    var uy = (gest.mid.y - c.y - gest.pan0.y) / gest.zoom0;
+    zoom = z;
+    panX = mid.x - c.x - ux * z;
+    panY = mid.y - c.y - uy * z;
+    applyZoom();
+  }
+
+  function startPan(e) {
+    gest = { type: 'pan', start: { x: e.clientX, y: e.clientY }, pan0: { x: panX, y: panY } };
+    try { view.setPointerCapture(e.pointerId); } catch (_) { }
+  }
+
+  function updatePan(e) {
+    if (!gest || gest.type !== 'pan') return;
+    panX = gest.pan0.x + (e.clientX - gest.start.x);
+    panY = gest.pan0.y + (e.clientY - gest.start.y);
+    applyZoom();
+  }
+
+  /* ============================================================
      브러쉬
      ============================================================ */
   var drawing = false;
@@ -1758,7 +2009,26 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
   }
 
   function onDown(e) {
-    if (!workRig || mode !== 'brush' || cropping) return;
+    if (!workRig || cropping) return;
+    ptrs[e.pointerId] = { x: e.clientX, y: e.clientY };
+    ptrN = ptrCount();
+
+    if (ptrN >= 2) {                       // 두 손가락 = 확대·이동
+      e.preventDefault();
+      if (drawing) abortStroke();
+      if (!gest || gest.type !== 'pinch') startPinch();
+      return;
+    }
+    if (gest) return;                      // 핀치 뒤 남은 손가락은 그대로 둔다
+    viewRect = null;
+
+    if (panMode || (mode !== 'brush' && zoom > 1.0001)) {
+      e.preventDefault();
+      startPan(e);
+      return;
+    }
+    if (mode !== 'brush') return;
+
     e.preventDefault();
     drawing = true;
     viewRect = view.getBoundingClientRect();
@@ -1767,26 +2037,51 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
       gid: ++gidSeq,
       t: brushErase ? 'erase' : 'stroke',
       r: (brushSize / 2) / BRUSH_SCALE,
+      soft: brushSoft ? 1 : 0,
       pts: []
     };
     var p = toImg(e);
     lastPointer = p;
     curStroke.pts.push({ x: p.x / workRig.W, y: p.y / workRig.H });
     var R = strokeRadiusPx();
-    stamp(workRig.mctx, p.x, p.y, R, brushErase);
-    markDirty(p.x - R - 2, p.y - R - 2, p.x + R + 2, p.y + R + 2);
+    stamp(workRig.mctx, p.x, p.y, R, brushErase, brushSoft);
+    var pad = R * (brushSoft ? 1.5 : 1) + 2;
+    markDirty(p.x - pad, p.y - pad, p.x + pad, p.y + pad);
     flushDirty();               // 첫 점은 바로 보이게
   }
 
+  /* 핀치가 시작되면 그리던 획은 취소하고 마스크를 원래대로 되돌린다 */
+  function abortStroke() {
+    drawing = false;
+    curStroke = null;
+    lastPointer = null;
+    viewRect = null;
+    if (workRig) {
+      renderMaskAll(workRig);
+      rebuildTmp(workRig);
+      update(workRig);
+    }
+  }
+
   function onMove(e) {
+    if (ptrs[e.pointerId]) { ptrs[e.pointerId].x = e.clientX; ptrs[e.pointerId].y = e.clientY; }
+    if (gest && gest.type === 'pinch') {
+      if (ptrN >= 2) { e.preventDefault(); updatePinch(); }
+      return;
+    }
+    if (gest && gest.type === 'pan') {
+      e.preventDefault();
+      updatePan(e);
+      return;
+    }
     if (!drawing || !curStroke) return;
     e.preventDefault();
     var evts = (e.getCoalescedEvents && e.getCoalescedEvents()) || [];
     var R = strokeRadiusPx();
-    var pad = R + 2;
+    var pad = R * (curStroke.soft ? 1.5 : 1) + 2;
     var erase = (curStroke.t === 'erase');
     var ctx = workRig.mctx;
-    var spr = stampSprite(R);
+    var spr = stampSprite(R, curStroke.soft);
     var W = workRig.W, H = workRig.H;
     var half = spr.width / 2;
 
@@ -1819,6 +2114,18 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
   }
 
   function onUp(e) {
+    var hadPid = e && e.pointerId != null;
+    if (hadPid && ptrs[e.pointerId]) {
+      delete ptrs[e.pointerId];
+      ptrN = ptrCount();
+    }
+    if (gest) {
+      if (ptrN === 0) gest = null;
+      if (!drawing) {
+        if (hadPid) { try { view.releasePointerCapture(e.pointerId); } catch (_) { } }
+        return;
+      }
+    }
     if (!drawing) return;
     drawing = false;
     if (curStroke) {
@@ -1831,7 +2138,7 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
     }
     lastPointer = null;
     viewRect = null;
-    if (e && e.pointerId != null) {
+    if (hadPid) {
       try { view.releasePointerCapture(e.pointerId); } catch (_) { }
     }
     refreshHistoryUI();
@@ -1883,6 +2190,7 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
 
   function openCrop() {
     if (!workRig || cropping) return;
+    resetZoom();                 // 자르기는 원래 크기(100%)에서 맞춘다
     cropping = true;
     cropRatio = 'free';
     cropRect = { x: 0, y: 0, w: 1, h: 1 };
@@ -2287,11 +2595,12 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
   function renderExportDoc(i) { return withDoc(i, renderExport); }
 
   /* 모든 사진을 한 장씩(메모리 보호) 렌더해서 blob 목록을 만든다 */
-  function buildExportBlobs(type, q, done) {
+  function buildExportBlobs(type, q, done, onProgress) {
     syncCurrent();
     var blobs = [], i = 0;
     function next() {
       if (i >= docs.length) { done(blobs); return; }
+      if (onProgress) onProgress(i + 1, docs.length);
       var canvas = null;
       try { canvas = renderExportDoc(i); } catch (_) { canvas = null; }
       if (!canvas) { blobs.push(null); i++; setTimeout(next, 0); return; }
@@ -2308,11 +2617,20 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
 
   function extOf(type) { return type === 'image/png' ? 'png' : 'jpg'; }
 
+  /* 저장 중 표시(진행 단계) — 저장 버튼 중복 클릭 방지 플래그 */
+  var saving = false;
+  function saveBusyLabel(i, total) {
+    return total > 1 ? '저장 중… (' + i + '/' + total + ')' : '저장 중…';
+  }
+  function busyTextLabel(i, total) { busyText.textContent = saveBusyLabel(i, total); }
+
   /* 전체 사진 앱 저장: 모든 사진을 공유 시트로 한 번에 */
   function shareAll() {
-    if (docs.length < 2) return;
-    busy(true, '사진 ' + docs.length + '장을 준비하는 중…');
+    if (docs.length < 2 || saving) return;
+    saving = true;
+    busy(true, saveBusyLabel(1, docs.length));
     buildExportBlobs('image/jpeg', 0.94, function (blobs) {
+      saving = false;
       busy(false);
       var files = [];
       for (var i = 0; i < blobs.length; i++) {
@@ -2334,21 +2652,24 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
           });
         }
       } catch (_) { showSavedFail(); }
-    });
+    }, function (i, total) { busy(true, saveBusyLabel(i, total)); });
   }
 
   /* 전체 JPG/PNG 순차 다운로드 */
   function downloadAll(type, q) {
-    if (docs.length < 2) return;
-    busy(true, '사진 ' + docs.length + '장을 저장하는 중…');
+    if (docs.length < 2 || saving) return;
+    saving = true;
+    busy(true, saveBusyLabel(1, docs.length));
     buildExportBlobs(type, q, function (blobs) {
       var i = 0, ok = 0;
       function step() {
         if (i >= blobs.length) {
+          saving = false;
           busy(false);
           if (ok) showSaved(); else showSavedFail();
           return;
         }
+        busy(true, saveBusyLabel(i + 1, blobs.length));
         var b = blobs[i];
         if (!b) { i++; setTimeout(step, 120); return; }
         var url = URL.createObjectURL(b);
@@ -2370,12 +2691,13 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
         setTimeout(step, 800);   // 브라우저가 한 장씩 처리하도록 간격을 둔다
       }
       step();
-    });
+    }, function (i, total) { busy(true, saveBusyLabel(i, total)); });
   }
 
   function saveImage() {
-    if (!workRig || !srcImg) return;
-    busy(true, '저장할 이미지를 만드는 중…');
+    if (!workRig || !srcImg || saving) return;
+    saving = true;
+    busy(true, saveBusyLabel(1, 1));
     sleep(50).then(function () {
       var canvas = renderExport();
       var pvUrl = makePreview(canvas);
@@ -2386,6 +2708,7 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
           try { canvas.width = 1; canvas.height = 1; } catch (_) { }
 
           if (!pngBlob && !jpgBlob) {          // 저장 파일을 만들지 못함
+            saving = false;
             busy(false);
             revokeUrls();
             lastPngBlob = lastJpgBlob = null;
@@ -2409,15 +2732,17 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
           } else { dlJpg.hidden = true; }
           shareBtn.hidden = !(lastJpgBlob || lastPngBlob);
 
+          saving = false;
           busy(false);
           syncCurrent();
           if (allSaveBox) allSaveBox.hidden = docs.length < 2;
           if (curSep) curSep.hidden = docs.length < 2;
           if (allCount) allCount.textContent = String(docs.length);
-          sheet.classList.add('open');
+          openSheet();
         });
       });
     }).catch(function (err) {
+      saving = false;
       busy(false);
       try { console.error(err); } catch (_) { }
       showSavedFail();
@@ -2517,6 +2842,7 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
       btns[i].classList.toggle('active', btns[i].getAttribute('data-mode') === m);
     }
     brushRow.hidden = (m !== 'brush');
+    if (edgeRowEl) edgeRowEl.hidden = (m !== 'brush');
     eraserBtn.hidden = (m !== 'brush');
     document.body.classList.toggle('brush-mode', m === 'brush');
     if (m === 'brush') {
@@ -2528,6 +2854,7 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
     } else {
       hintEl.textContent = '아래에서 가리는 방법을 고르세요. 사진은 이 기기 안에서만 처리됩니다.';
     }
+    updateZoomUI();
   }
 
   function setMode(m) {
@@ -2583,11 +2910,56 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
     eraserBtn.textContent = brushErase ? '지우개 켜짐' : '지우개';
   });
 
+  /* 경계: 선명 / 부드럽게 */
+  function setEdge(v) {
+    brushSoft = (v === 'soft');
+    var bs = document.querySelectorAll('.edge');
+    for (var i = 0; i < bs.length; i++) {
+      bs[i].classList.toggle('active', bs[i].getAttribute('data-edge') === v);
+    }
+    if (workRig) hintEl.textContent = brushSoft
+      ? '경계 부드럽게 — 가장자리가 자연스럽게 퍼집니다.'
+      : '경계 선명 — 가장자리가 또렷하게 떨어집니다.';
+  }
+  var edgeBtns = document.querySelectorAll('.edge');
+  for (var ebi = 0; ebi < edgeBtns.length; ebi++) {
+    (function (b) {
+      b.addEventListener('click', function () { setEdge(b.getAttribute('data-edge')); });
+    })(edgeBtns[ebi]);
+  }
+
+  /* 확대·이동 버튼 */
+  if ($('zoomIn')) $('zoomIn').addEventListener('click', function () { setZoom(zoom * ZOOM_STEP); });
+  if ($('zoomOut')) $('zoomOut').addEventListener('click', function () { setZoom(zoom / ZOOM_STEP); });
+  if (zoomLabelEl) zoomLabelEl.addEventListener('click', function () { resetZoom(); });
+  if (panToggleEl) panToggleEl.addEventListener('click', function () {
+    panMode = !panMode;
+    updateZoomUI();
+    if (panMode && zoom <= 1.0001) toast('＋ 로 확대하면 손가락으로 사진을 옮길 수 있어요');
+    else if (panMode) toast('이동 모드 — 손가락으로 사진을 옮기세요');
+  });
+
   undoBtn.addEventListener('click', undo);
   redoBtn.addEventListener('click', redo);
   resetBtn.addEventListener('click', resetAll);
   $('save').addEventListener('click', saveImage);
-  $('closeSheet').addEventListener('click', function () { sheet.classList.remove('open'); });
+  /* 저장 시트 닫기: 상단 ✕ / 하단 닫기 / 바깥 탭 / Esc */
+  function closeSheet() {
+    sheet.classList.remove('open');
+  }
+  function openSheet() {
+    sheet.classList.add('open');
+    var body = $('sheetBody');
+    if (body) body.scrollTop = 0;
+  }
+  $('closeSheet').addEventListener('click', closeSheet);
+  if ($('closeSheetX')) $('closeSheetX').addEventListener('click', closeSheet);
+  sheet.addEventListener('click', function (e) {
+    if (e.target === sheet) closeSheet();   // 시트 바깥(어두운 배경) 터치
+  });
+  document.addEventListener('keydown', function (e) {
+    if ((e.key === 'Escape' || e.key === 'Esc') && sheet.classList.contains('open')) closeSheet();
+  });
   shareBtn.addEventListener('click', shareFile);
   if ($('shareAll')) $('shareAll').addEventListener('click', shareAll);
   if ($('dlAllJpg')) $('dlAllJpg').addEventListener('click', function () { downloadAll('image/jpeg', 0.94); });
@@ -2622,6 +2994,8 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
     if (cropping) closeCropUI();
     sheet.classList.remove('open');
     saveOverlay.hidden = true;
+    panMode = false;
+    resetZoom();
     setScreen('start');
     if (workRig) releaseRig(workRig);
     workRig = null;
@@ -2650,10 +3024,12 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
 
   window.addEventListener('resize', function () {
     viewRect = null;
+    applyZoom();
     if (cropping) { layoutCropLayer(); drawCropBox(); }
   });
   window.addEventListener('orientationchange', function () {
     viewRect = null;
+    setTimeout(function () { applyZoom(); }, 250);
     if (cropping) { setTimeout(function () { layoutCropLayer(); drawCropBox(); }, 250); }
   });
 
