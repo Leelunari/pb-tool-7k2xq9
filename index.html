@@ -1322,9 +1322,181 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
     try { off.width = 1; off.height = 1; } catch (_) { }
   }
 
-  function stamp(ctx, x, y, R, erase, soft) {
+  /* ============================================================
+     부드러운 브러쉬 — 획 단위 거리장(distance field) 페더
+     ------------------------------------------------------------
+     스탬프를 조금씩 겹쳐 찍으면 바깥쪽 반투명 알파가 누적되어
+     문지를수록 경계가 다시 딱딱해진다. 그래서 '부드럽게' 모드는 스탬프 대신
+     획 전체와의 거리로 픽셀마다 커버리지를 한 번만 계산한다(같은 획 안에서 max).
+     코어(반지름의 52%)는 완전 불투명, 그 바깥은 1.55R까지 smoothstep으로 0까지 퍼진다.
+     ============================================================ */
+  var SOFT_CORE = 0.55;     // 반지름 대비 완전 불투명 코어
+  var SOFT_OUTER = 1.85;    // 이 거리에서 완전히 0
+
+  function softAlpha(d, R) {
+    var c = R * SOFT_CORE, o = R * SOFT_OUTER;
+    if (d <= c) return 1;
+    if (d >= o) return 0;
+    var s = (o - d) / (o - c);
+    return s * s * (3 - 2 * s);
+  }
+
+  /* 획 점(픽셀) → 세그먼트 목록. 점이 촘촘하면 합쳐 계산량을 줄인다. */
+  function strokeSegments(pts, R) {
+    var minD = Math.max(1, R * 0.4), md2 = minD * minD;
+    var keep = [], last = null, i;
+    for (i = 0; i < pts.length; i++) {
+      var p = pts[i];
+      if (!last) { keep.push(p); last = p; continue; }
+      var dx = p.x - last.x, dy = p.y - last.y;
+      if (i === pts.length - 1 || dx * dx + dy * dy >= md2) { keep.push(p); last = p; }
+    }
+    var segs = [];
+    if (keep.length === 1) {
+      segs.push([keep[0].x, keep[0].y, keep[0].x, keep[0].y, keep[0].y, keep[0].y]);
+    } else {
+      for (i = 1; i < keep.length; i++) {
+        var a = keep[i - 1], b = keep[i];
+        segs.push([a.x, a.y, b.x, b.y, Math.min(a.y, b.y), Math.max(a.y, b.y)]);
+      }
+    }
+    return segs;
+  }
+
+  function strokeBounds(pts, R, W, H) {
+    var x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    for (var i = 0; i < pts.length; i++) {
+      var p = pts[i];
+      if (p.x < x0) x0 = p.x;
+      if (p.x > x1) x1 = p.x;
+      if (p.y < y0) y0 = p.y;
+      if (p.y > y1) y1 = p.y;
+    }
+    if (x1 < x0) return { x: 0, y: 0, w: 0, h: 0 };
+    var m = R * SOFT_OUTER + 2;
+    var bx = Math.max(0, Math.floor(x0 - m)), by = Math.max(0, Math.floor(y0 - m));
+    return {
+      x: bx, y: by,
+      w: Math.max(0, Math.min(W, Math.ceil(x1 + m)) - bx),
+      h: Math.max(0, Math.min(H, Math.ceil(y1 + m)) - by)
+    };
+  }
+
+  var softScratchCv = null;
+  function softScratch(bw, bh) {
+    if (!softScratchCv) { softScratchCv = mkCanvas(bw, bh); return softScratchCv; }
+    if (softScratchCv.width < bw || softScratchCv.height < bh) {
+      softScratchCv.width = Math.max(bw, softScratchCv.width);
+      softScratchCv.height = Math.max(bh, softScratchCv.height);
+    }
+    return softScratchCv;
+  }
+
+  /* 획의 커버리지(알파)를 사각영역 크기만큼 계산해 캔버스로 돌려준다.
+     아주 넓은 페더라 격자(간격 R/14)에서 거리를 구한 뒤 픽셀마다 쌍선형 보간한다. */
+  function softCoverageCanvas(pts, R, bx, by, bw, bh) {
+    var off = softScratch(bw, bh);
+    var octx = off.getContext('2d');
+    var segs = strokeSegments(pts, R);
+    var outer = R * SOFT_OUTER, o2 = outer * outer;
+    var G = Math.max(1.5, R / 14);
+    var ncol = Math.ceil(bw / G) + 2, nrow = Math.ceil(bh / G) + 2;
+    var bufA = new Float32Array(ncol), bufB = new Float32Array(ncol);
+    var near = [];
+
+    function fillRow(j, row) {
+      var py = by + (j - 0.5) * G;
+      near.length = 0;
+      for (var s = 0; s < segs.length; s++) {
+        var g = segs[s];
+        if (py < g[4] - outer || py > g[5] + outer) continue;
+        near.push(g);
+      }
+      if (!near.length) { row.fill(0); return; }
+      for (var i = 0; i < ncol; i++) {
+        var px = bx + (i - 0.5) * G;
+        var bd = 1e12;
+        for (var k = 0; k < near.length; k++) {
+          var g2 = near[k];
+          var sx = g2[2] - g2[0], sy = g2[3] - g2[1];
+          var wx = px - g2[0], wy = py - g2[1];
+          var L2 = sx * sx + sy * sy;
+          var t = L2 > 0 ? (wx * sx + wy * sy) / L2 : 0;
+          if (t < 0) t = 0; else if (t > 1) t = 1;
+          var qx = wx - sx * t, qy = wy - sy * t;
+          var dd = qx * qx + qy * qy;
+          if (dd < bd) bd = dd;
+        }
+        row[i] = bd >= o2 ? 0 : softAlpha(Math.sqrt(bd), R);
+      }
+    }
+
+    var curJ = -1, cur = bufA, nxt = bufB;
+    function ensure(j) {
+      while (curJ < j) {
+        var tmp = cur; cur = nxt; nxt = tmp;
+        curJ++;
+        fillRow(curJ, cur);
+      }
+    }
+
+    var STRIP = 96;
+    for (var y0 = 0; y0 < bh; y0 += STRIP) {
+      var rows = Math.min(STRIP, bh - y0);
+      var img = octx.createImageData(bw, rows);
+      var data = img.data;
+      for (var r = 0; r < rows; r++) {
+        var py2 = y0 + r + 0.5;
+        var v = py2 / G + 0.5;
+        var j0 = Math.floor(v);
+        if (j0 < 0) j0 = 0;
+        var fy = v - j0;
+        ensure(j0 + 1);
+        var rowLo = nxt, rowHi = cur;      // ensure 후: cur = j0+1, nxt = j0
+        var base = r * bw * 4;
+        for (var x = 0; x < bw; x++) {
+          var u = (x + 0.5) / G + 0.5;
+          var i0 = Math.floor(u);
+          if (i0 < 0) i0 = 0;
+          var fx = u - i0;
+          var a0 = rowLo[i0] * (1 - fx) + rowLo[i0 + 1] * fx;
+          var a1 = rowHi[i0] * (1 - fx) + rowHi[i0 + 1] * fx;
+          var a = a0 * (1 - fy) + a1 * fy;
+          var o = base + x * 4;
+          data[o] = 255; data[o + 1] = 255; data[o + 2] = 255;
+          data[o + 3] = a <= 0.002 ? 0 : (a >= 0.998 ? 255 : (a * 255 + 0.5) | 0);
+        }
+      }
+      octx.putImageData(img, 0, y0);
+    }
+    return off;
+  }
+
+  /* 획 커버리지를 대상 캔버스에 한 번만 합성한다(획 안에서 알파 누적 없음).
+     칠하기는 max 합성이라 같은 자리를 여러 번 문질러도 경계가 딱딱해지지 않는다. */
+  function softPaint(ctx, pts, R, erase, rx, ry, rw, rh) {
+    if (!pts.length || R <= 0 || rw <= 0 || rh <= 0) return;
+    var off = softCoverageCanvas(pts, R, rx, ry, rw, rh);
+    if (erase) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.drawImage(off, 0, 0, rw, rh, rx, ry, rw, rh);
+      ctx.restore();
+      return;
+    }
+    // 칠하기: 픽셀마다 '이미 있는 값 vs 획 커버리지' 중 진한 쪽만 남긴다(max)
+    var cov = off.getContext('2d').getImageData(0, 0, rw, rh).data;
+    var dst = ctx.getImageData(rx, ry, rw, rh);
+    var dd = dst.data;
+    for (var i = 3; i < dd.length; i += 4) {
+      if (cov[i] > dd[i]) dd[i] = cov[i];
+    }
+    ctx.putImageData(dst, rx, ry);
+  }
+
+  function stamp(ctx, x, y, R, erase) {
     if (R <= 0) return;
-    var spr = stampSprite(R, soft);
+    var spr = stampSprite(R);
     ctx.save();
     ctx.globalCompositeOperation = erase ? 'destination-out' : 'source-over';
     ctx.drawImage(spr, x - spr.width / 2, y - spr.height / 2);
@@ -1332,37 +1504,21 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
   }
 
   /* 스탬프 스프라이트 캐시 — 매번 방사형 그라디언트를 만드는 비용을 없앤다
-     soft=false: 가장자리가 거의 딱 떨어지는 원
-     soft=true : 바깥으로 갈수록 투명도가 자연스럽게 줄어드는 원(지름 3R) */
+     (선명 모드: 가장자리가 거의 딱 떨어지는 원) */
   var stampCache = {};
-  function stampSprite(R, soft) {
+  function stampSprite(R) {
     var key = Math.max(1, Math.round(R));
-    var ck = key + (soft ? 's' : 'h');
+    var ck = String(key);
     var s = stampCache[ck];
     if (s) return s;
-    var c, x, mid, g, d;
-    if (soft) {
-      d = key * 3 + 2;
-      c = mkCanvas(d, d);
-      x = c.getContext('2d');
-      mid = d / 2;
-      g = x.createRadialGradient(mid, mid, key * 0.30, mid, mid, key * 1.5);
-      g.addColorStop(0, 'rgba(255,255,255,1)');
-      g.addColorStop(0.28, 'rgba(255,255,255,1)');
-      g.addColorStop(0.5, 'rgba(255,255,255,.86)');
-      g.addColorStop(0.7, 'rgba(255,255,255,.56)');
-      g.addColorStop(0.87, 'rgba(255,255,255,.24)');
-      g.addColorStop(1, 'rgba(255,255,255,0)');
-    } else {
-      d = key * 2 + 2;
-      c = mkCanvas(d, d);
-      x = c.getContext('2d');
-      mid = d / 2;
-      g = x.createRadialGradient(mid, mid, key * 0.2, mid, mid, key);
-      g.addColorStop(0, 'rgba(255,255,255,1)');
-      g.addColorStop(0.92, 'rgba(255,255,255,1)');
-      g.addColorStop(1, 'rgba(255,255,255,0)');
-    }
+    var d = key * 2 + 2;
+    var c = mkCanvas(d, d);
+    var x = c.getContext('2d');
+    var mid = d / 2;
+    var g = x.createRadialGradient(mid, mid, key * 0.2, mid, mid, key);
+    g.addColorStop(0, 'rgba(255,255,255,1)');
+    g.addColorStop(0.92, 'rgba(255,255,255,1)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
     x.fillStyle = g;
     x.fillRect(0, 0, d, d);
     var n = 0;
@@ -1385,8 +1541,15 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
     var pts = op.pts;
     if (!pts.length) return;
     var erase = (op.t === 'erase');
+    if (op.soft) {                       // 부드럽게: 획 전체를 거리장으로 한 번에
+      var pp = [];
+      for (var pi = 0; pi < pts.length; pi++) pp.push({ x: pts[pi].x * W, y: pts[pi].y * H });
+      var bb = strokeBounds(pp, R, W, H);
+      softPaint(ctx, pp, R, erase, bb.x, bb.y, bb.w, bb.h);
+      return;
+    }
     if (pts.length === 1) {
-      stamp(ctx, pts[0].x * W, pts[0].y * H, R, erase, op.soft);
+      stamp(ctx, pts[0].x * W, pts[0].y * H, R, erase);
       return;
     }
     for (var i = 1; i < pts.length; i++) {
@@ -1396,7 +1559,7 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
       var dist = Math.sqrt(dx * dx + dy * dy);
       var n = Math.max(1, Math.ceil(dist / Math.max(1, R * 0.25)));
       for (var k = 1; k <= n; k++) {
-        stamp(ctx, x0 + dx * k / n, y0 + dy * k / n, R, erase, op.soft);
+        stamp(ctx, x0 + dx * k / n, y0 + dy * k / n, R, erase);
       }
     }
   }
@@ -1473,6 +1636,8 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
     var rx = Math.max(0, Math.floor(d.x0)), ry = Math.max(0, Math.floor(d.y0));
     var rw = Math.min(W, Math.ceil(d.x1)) - rx, rh = Math.min(H, Math.ceil(d.y1)) - ry;
     if (rw <= 0 || rh <= 0) return;
+
+    if (softBase && curStroke && curStroke.soft) softRepaintRect(rig, rx, ry, rw, rh);
 
     if (!scratch) scratch = mkCanvas(rw, rh);
     else if (scratch.width < rw || scratch.height < rh) {
@@ -1574,6 +1739,7 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
   function rebuildWork() {
     if (!srcImg) return;
     viewRect = null;
+    releaseSoftBase();
     var d = dimsFor(baseRect, MAX_WORK);
     var oldRig = workRig;
     workRig = createRig(d.w, d.h, view);
@@ -1991,6 +2157,7 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
      ============================================================ */
   var drawing = false;
   var curStroke = null;
+  var softBase = null;       // 부드러운 획 시작 시점의 마스크 사본(획 중에만 유지)
   var lastPointer = null;
   var viewRect = null;
 
@@ -2038,16 +2205,47 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
       t: brushErase ? 'erase' : 'stroke',
       r: (brushSize / 2) / BRUSH_SCALE,
       soft: brushSoft ? 1 : 0,
-      pts: []
+      pts: [],
+      pp: []
     };
     var p = toImg(e);
     lastPointer = p;
     curStroke.pts.push({ x: p.x / workRig.W, y: p.y / workRig.H });
+    curStroke.pp.push({ x: p.x, y: p.y });
     var R = strokeRadiusPx();
-    stamp(workRig.mctx, p.x, p.y, R, brushErase, brushSoft);
-    var pad = R * (brushSoft ? 1.5 : 1) + 2;
-    markDirty(p.x - pad, p.y - pad, p.x + pad, p.y + pad);
+    if (curStroke.soft) {
+      // 부드럽게: 획 시작 시점의 마스크를 복사해 두고, 프레임마다 '기준 + 획 커버리지'로 다시 그린다
+      softBase = mkCanvas(workRig.W, workRig.H);
+      softBase.getContext('2d').drawImage(workRig.mask, 0, 0);
+      var padS = R * SOFT_OUTER + 2;
+      markDirty(p.x - padS, p.y - padS, p.x + padS, p.y + padS);
+    } else {
+      stamp(workRig.mctx, p.x, p.y, R, brushErase);
+      var pad = R + 2;
+      markDirty(p.x - pad, p.y - pad, p.x + pad, p.y + pad);
+    }
     flushDirty();               // 첫 점은 바로 보이게
+  }
+
+  function releaseSoftBase() {
+    if (softBase) {
+      try { softBase.width = 1; softBase.height = 1; } catch (_) { }
+      softBase = null;
+    }
+  }
+
+  /* 부드러운 획: dirty 영역만 '기준 마스크 + 획 전체 커버리지'로 다시 그린다.
+     같은 획 안에서 문질러도 알파가 누적되지 않는다. */
+  function softRepaintRect(rig, rx, ry, rw, rh) {
+    if (!softBase || !curStroke) return;
+    var mctx = rig.mctx;
+    mctx.save();
+    mctx.globalCompositeOperation = 'source-over';
+    mctx.clearRect(rx, ry, rw, rh);
+    mctx.drawImage(softBase, rx, ry, rw, rh, rx, ry, rw, rh);
+    mctx.restore();
+    var R = curStroke.r * Math.min(rig.W, rig.H);
+    softPaint(mctx, curStroke.pp, R, curStroke.t === 'erase', rx, ry, rw, rh);
   }
 
   /* 핀치가 시작되면 그리던 획은 취소하고 마스크를 원래대로 되돌린다 */
@@ -2056,6 +2254,7 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
     curStroke = null;
     lastPointer = null;
     viewRect = null;
+    releaseSoftBase();
     if (workRig) {
       renderMaskAll(workRig);
       rebuildTmp(workRig);
@@ -2078,15 +2277,18 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
     e.preventDefault();
     var evts = (e.getCoalescedEvents && e.getCoalescedEvents()) || [];
     var R = strokeRadiusPx();
-    var pad = R * (curStroke.soft ? 1.5 : 1) + 2;
+    var soft = !!curStroke.soft;
+    var pad = R * (soft ? SOFT_OUTER : 1) + 2;
     var erase = (curStroke.t === 'erase');
     var ctx = workRig.mctx;
-    var spr = stampSprite(R, curStroke.soft);
+    var spr = soft ? null : stampSprite(R);
     var W = workRig.W, H = workRig.H;
-    var half = spr.width / 2;
+    var half = spr ? spr.width / 2 : 0;
 
-    ctx.save();
-    ctx.globalCompositeOperation = erase ? 'destination-out' : 'source-over';
+    if (!soft) {
+      ctx.save();
+      ctx.globalCompositeOperation = erase ? 'destination-out' : 'source-over';
+    }
 
     function lineTo(np) {
       var lp = lastPointer;
@@ -2096,8 +2298,9 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
       var n = Math.max(1, Math.ceil(dist / Math.max(1, R * 0.22)));
       for (var i = 1; i <= n; i++) {
         var px = lp.x + dx * i / n, py = lp.y + dy * i / n;
-        ctx.drawImage(spr, px - half, py - half);
+        if (!soft) ctx.drawImage(spr, px - half, py - half);
         curStroke.pts.push({ x: px / W, y: py / H });
+        curStroke.pp.push({ x: px, y: py });
       }
       markDirty(Math.min(lp.x, np.x) - pad, Math.min(lp.y, np.y) - pad,
                 Math.max(lp.x, np.x) + pad, Math.max(lp.y, np.y) + pad);
@@ -2109,7 +2312,7 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
     } else {
       lineTo(toImg(e));
     }
-    ctx.restore();
+    if (!soft) ctx.restore();
     scheduleFrame();            // 프레임마다 바뀐 영역만 합성
   }
 
@@ -2127,6 +2330,7 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
       }
     }
     if (!drawing) return;
+    if (curStroke && curStroke.soft) flushDirty();   // 마지막 조각까지 마스크에 반영
     drawing = false;
     if (curStroke) {
       if (curStroke.pts.length) {
@@ -2134,6 +2338,7 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
         pushHistory();
       }
       curStroke = null;
+      releaseSoftBase();
       update(workRig);        // 획이 확정된 뒤 최종 합성
     }
     lastPointer = null;
@@ -2918,7 +3123,7 @@ var PUPLOC_B64="BQAAAM3MTD8UAAAACgAAAB7wfQ5GsqGpxB3C5A60zR/A6UI/pTxJ/MXkUIvx9fk2
       bs[i].classList.toggle('active', bs[i].getAttribute('data-edge') === v);
     }
     if (workRig) hintEl.textContent = brushSoft
-      ? '경계 부드럽게 — 가장자리가 자연스럽게 퍼집니다.'
+      ? '경계 부드럽게 — 가장자리가 안개처럼 넓게 퍼집니다.'
       : '경계 선명 — 가장자리가 또렷하게 떨어집니다.';
   }
   var edgeBtns = document.querySelectorAll('.edge');
